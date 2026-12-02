@@ -153,6 +153,11 @@ def test_metadata_carries_the_creator_and_a_timestamp():
         "name": "Example GmbH", "url": ["https://example.com"],
         "contact": [{"email": "sbom@example.com"}]}
     assert merged["metadata"]["timestamp"].endswith("Z")
+    by_name = {component["name"]: component for component in merged["components"]}
+    assert by_name["backup"]["manufacturer"] == merged["metadata"]["manufacturer"]
+    assert by_name["core-image"]["manufacturer"] == merged["metadata"]["manufacturer"]
+    assert merged["metadata"]["component"]["manufacturer"] == merged["metadata"]["manufacturer"]
+    assert "manufacturer" not in by_name["busybox"]
     sbom.validate(merged)
 
 

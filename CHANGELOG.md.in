@@ -4,6 +4,8 @@
   mandatory field of BSI TR-03183-2. A run without a creator aborts
 - tqem-bundle-sbom: options --manufacturer and --manufacturer-url name the maker of the product
 - tqem-bundle-sbom: the operating system layer carries the version of the core image
+- tqem-bundle-sbom: the bundle, the app and the operating system layer name the maker of the
+  product as their creator
 - tqem-bundle-sbom: every component stands in the dependency graph, with an empty list if it has
   no dependencies of its own
 - tqem-bundle-sbom: BSI properties executable, archive and structured on the bundle, the app and

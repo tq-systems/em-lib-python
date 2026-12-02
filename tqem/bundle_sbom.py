@@ -214,6 +214,9 @@ def add_creator(sbom, contact_email=None, manufacturer=None, manufacturer_url=No
     The guideline wants the e-mail address of the creator, or its URL if there is no address, and
     maps both onto metadata.manufacturer. Whoever reads the SBOM and finds a vulnerability takes
     the one address the document carries, so a run without either aborts.
+
+    The same entity makes the bundle, the apps and the core image, so the layers carry it as
+    their creator. What is below them comes from elsewhere and keeps its own.
     """
     if not contact_email and not manufacturer_url:
         raise SbomError("no SBOM creator: pass --contact-email or --manufacturer-url, "
@@ -226,6 +229,11 @@ def add_creator(sbom, contact_email=None, manufacturer=None, manufacturer_url=No
     if contact_email:
         entity["contact"] = [{"email": contact_email}]
     sbom["metadata"]["manufacturer"] = entity
+    layer_refs = next(dep["dependsOn"] for dep in sbom["dependencies"]
+                      if dep["ref"] == ROOT_BOM_REF)
+    for component in [sbom["metadata"]["component"]] + sbom["components"]:
+        if component["bom-ref"] in layer_refs or component["bom-ref"] == ROOT_BOM_REF:
+            component["manufacturer"] = entity
 
 
 def add_metadata(sbom, bundle_name, bundle_file, bundle_update, missing_apps):
