@@ -7,6 +7,33 @@
 | `bundle_sbom` | Merges the app SBOMs of a bundle and the core image SBOM, executable `tqem-bundle-sbom` |
 | `go_sbom_licenses` | Takes the Go SBOM licenses from the go-licenses manifest, executable `tqem-go-sbom-licenses` |
 
+## Bundle SBOM and BSI TR-03183-2
+`bundle_sbom` keeps every field of the input components, so supplier, description and external
+references reach the merged document. On top of that it sets the properties of the BSI property
+taxonomy, states how complete the dependencies are and names the creator of the document:
+
+    tqem-bundle-sbom --bundle-dir bin --bundle-name demo --app-sbom-dir app-sboms \
+        --core-image-sbom core.json --output-dir doc --work-dir tmp \
+        --contact-email sbom@example.com \
+        --manufacturer 'Example GmbH' --manufacturer-url https://example.com
+
+The guideline BSI TR-03183-2 v2.1.0 asks for fields that no generator writes today. The merge does
+not invent them. It reports them instead, so the build log names what is missing:
+
+| Field | Where it comes from |
+|-------|---------------------|
+| Supplier, version, licenses | the input SBOM, the core image carries all three |
+| SHA-512 of the delivered file | no source, reported per run |
+| Filename | the name of the bundle file, no source below it, reported per run |
+| Creator, timestamp, serial number | `--contact-email` and the merge itself, a run without a creator aborts |
+| Manufacturer of the product | `--manufacturer` and `--manufacturer-url` |
+| executable, archive, structured | the three layers, no source below them, reported per run |
+
+The bundle, the apps and the core image are archives this merge knows: each one holds several
+components, keeps their metadata and is not executed itself. They carry the three flags. Nothing
+in an input SBOM says whether a component below such a layer is executable, an archive or
+structured, so those components carry none of them and the report names them per run.
+
 ## App SBOM collection
 `app_sboms` keeps no deploy path of its own. It takes the package URL of every app from the bundle
 specs, reads its path below `TQEM_BASE_DEPLOY_PATH` and copies the SBOMs out of the `doc` folder

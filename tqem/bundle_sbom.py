@@ -208,6 +208,26 @@ def merge(app_sboms, core_sbom, exclude_purls=()):
     return bundle_sbom.document(missing_apps), missing_apps
 
 
+def add_creator(sbom, contact_email=None, manufacturer=None, manufacturer_url=None):
+    """Names who created the document, a mandatory field of the guideline.
+
+    The guideline wants the e-mail address of the creator, or its URL if there is no address, and
+    maps both onto metadata.manufacturer. Whoever reads the SBOM and finds a vulnerability takes
+    the one address the document carries, so a run without either aborts.
+    """
+    if not contact_email and not manufacturer_url:
+        raise SbomError("no SBOM creator: pass --contact-email or --manufacturer-url, "
+                        f"a mandatory field of {GUIDELINE}")
+    entity = {}
+    if manufacturer:
+        entity["name"] = manufacturer
+    if manufacturer_url:
+        entity["url"] = [manufacturer_url]
+    if contact_email:
+        entity["contact"] = [{"email": contact_email}]
+    sbom["metadata"]["manufacturer"] = entity
+
+
 def add_metadata(sbom, bundle_name, bundle_file, bundle_update, missing_apps):
     """Fills the CycloneDX metadata and keeps the EMOS specific values as properties.
 
@@ -286,6 +306,10 @@ def main(argv=None):
     parser.add_argument("--work-dir", required=True, help="scratch directory, emptied per bundle")
     parser.add_argument("--exclude-purl", action="append", default=[], metavar="TEXT",
                         help="drop components whose purl contains TEXT (repeatable)")
+    parser.add_argument("--contact-email", help="e-mail address of the SBOM creator, "
+                                                f"a mandatory field of {GUIDELINE}")
+    parser.add_argument("--manufacturer", help="organisation that makes the product")
+    parser.add_argument("--manufacturer-url", help="website of that organisation")
     args = parser.parse_args(argv)
 
     try:
@@ -324,6 +348,7 @@ def write_bundle_sbom(args, raucb, core_sbom):
                                args.exclude_purl)
     bundle_update = manifest["update"] if manifest.has_section("update") else {}
     add_metadata(sbom, args.bundle_name, raucb, bundle_update, missing_apps)
+    add_creator(sbom, args.contact_email, args.manufacturer, args.manufacturer_url)
     validate(sbom)
     output_file = os.path.join(args.output_dir, bundle_file + "-sbom.json")
     with open(output_file, "w", encoding="utf-8") as output:

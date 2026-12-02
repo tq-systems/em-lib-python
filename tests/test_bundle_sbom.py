@@ -144,6 +144,35 @@ def test_app_without_sbom_is_reported_by_name():
     sbom.validate(merged)
 
 
+def test_metadata_carries_the_creator_and_a_timestamp():
+    merged, missing = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
+    sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
+    sbom.add_creator(merged, "sbom@example.com", "Example GmbH", "https://example.com")
+
+    assert merged["metadata"]["manufacturer"] == {
+        "name": "Example GmbH", "url": ["https://example.com"],
+        "contact": [{"email": "sbom@example.com"}]}
+    assert merged["metadata"]["timestamp"].endswith("Z")
+    sbom.validate(merged)
+
+
+def test_a_url_alone_is_creator_enough():
+    merged, missing = sbom.merge({}, CORE_SBOM)
+    sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
+    sbom.add_creator(merged, manufacturer_url="https://example.com")
+
+    assert merged["metadata"]["manufacturer"] == {"url": ["https://example.com"]}
+    sbom.validate(merged)
+
+
+def test_a_document_without_a_creator_aborts():
+    merged, missing = sbom.merge({}, CORE_SBOM)
+    sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
+
+    with pytest.raises(sbom.SbomError, match="no SBOM creator"):
+        sbom.add_creator(merged, manufacturer="Example GmbH")
+
+
 def test_report_names_the_mandatory_fields_without_a_source(capsys):
     merged, missing = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
     sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
@@ -185,7 +214,8 @@ def run_main(tmp_path, core_sbom):
     sbom.main(["--bundle-dir", str(tmp_path / "bin"), "--bundle-name", "demo",
                "--app-sbom-dir", str(tmp_path / "apps"),
                "--core-image-sbom", str(core_sbom),
-               "--output-dir", str(tmp_path / "doc"), "--work-dir", str(tmp_path / "work")])
+               "--output-dir", str(tmp_path / "doc"), "--work-dir", str(tmp_path / "work"),
+               "--contact-email", "sbom@example.com"])
 
 
 def test_missing_bundle_aborts(tmp_path):
