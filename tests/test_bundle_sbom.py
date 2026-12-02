@@ -16,6 +16,7 @@ import pytest
 
 from tqem import bundle_sbom as sbom
 
+BUNDLE_UPDATE = {"version": "11.0.0", "compatible": "em-aarch64/tq-embase"}
 CORE_SBOM = {"components": [{
     "type": "library", "name": "busybox", "version": "1.36.1", "group": "core",
     "purl": "pkg:generic/busybox@1.36.1", "supplier": {"name": "BusyBox"},
@@ -57,14 +58,32 @@ def test_merge_builds_bundle_app_and_os_layers():
     by_name = {component["name"]: component for component in merged["components"]}
     assert by_name["flow-control"]["version"] == "3.1.0"
     assert by_name["busybox"]["group"] == "core"
-    assert by_name["busybox"]["properties"] == CORE_SBOM["components"][0]["properties"]
-    assert "supplier" not in by_name["busybox"]
+    assert by_name["busybox"]["supplier"] == {"name": "BusyBox"}
+
+
+def test_the_os_layer_takes_its_version_from_the_core_image():
+    core = dict(CORE_SBOM, metadata={"component": {"name": "core-image", "version": "9.2.0"}})
+    merged, _ = sbom.merge({}, core)
+    by_name = {component["name"]: component for component in merged["components"]}
+
+    assert by_name["core-image"]["version"] == "9.2.0"
+
+
+def test_supplier_url_of_an_older_core_image_becomes_a_list():
+    core = {"components": [{"type": "library", "name": "zlib", "version": "1.3",
+                            "purl": "pkg:generic/zlib@1.3",
+                            "supplier": {"name": "OpenEmbedded", "url": "https://zlib.net"}}]}
+    merged, _ = sbom.merge({}, core)
+    sbom.validate(merged)
+
+    assert merged["components"][1]["supplier"]["url"] == ["https://zlib.net"]
+    assert core["components"][0]["supplier"]["url"] == "https://zlib.net"
 
 
 def test_app_without_sbom_is_reported_by_name():
     merged, missing = sbom.merge({"presets": [], "backup": [app_sbom("pkg:npm/vue@3.4")]},
                                  CORE_SBOM)
-    sbom.add_metadata(merged, "embase", "11.0.0", "em-aarch64/tq-embase", missing)
+    sbom.add_metadata(merged, "embase", BUNDLE_UPDATE, missing)
 
     assert missing == ["presets"]
     assert "pkg:emos-app/presets" not in dependencies(merged)["em-bundle-root"]

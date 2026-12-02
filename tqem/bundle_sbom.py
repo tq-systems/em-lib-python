@@ -39,8 +39,6 @@ TOOL_NAME = "tqem-bundle-sbom"
 ROOT_BOM_REF = "em-bundle-root"
 APP_PURL_PREFIX = "pkg:emos-app/"
 OS_BOM_REF = "pkg:emos-os/core-image"
-MERGED_COMPONENT_FIELDS = (
-    "type", "group", "cpe", "name", "version", "purl", "licenses", "properties")
 CPE_PART_TYPES = {"a": "generic", "o": "os", "h": "hardware"}
 
 
@@ -71,6 +69,32 @@ def missing_purl(component):
                           version=component.get("version")))
 
 
+def normalize_supplier(component):
+    """Makes the supplier URL a list.
+
+    LEGACY (remove with v2.0.0): core images of EMOS releases up to v9.1.2 write it as a string,
+    which the CycloneDX schema rejects.
+    """
+    supplier = component.get("supplier")
+    if supplier and isinstance(supplier.get("url"), str):
+        component["supplier"] = dict(supplier, url=[supplier["url"]])
+
+
+def merged_component(source):
+    """Returns a component of an input SBOM as it enters the merged document.
+
+    Every field of the source belongs in the merged document, only the bom-ref is rebuilt from the
+    package URL.
+    """
+    component = {key: value for key, value in source.items() if key != "bom-ref"}
+    normalize_supplier(component)
+    if "purl" not in component:
+        purl = missing_purl(component)
+        if purl:
+            component["purl"] = purl
+    return component
+
+
 class BundleSbom:
     """Builds the merged SBOM. The purl of a component doubles as its bom-ref."""
 
@@ -88,11 +112,7 @@ class BundleSbom:
         refs = []
         for doc in sbom_docs:
             for source in doc.get("components", []):
-                component = {key: source[key] for key in MERGED_COMPONENT_FIELDS if key in source}
-                if "purl" not in component:
-                    purl = missing_purl(component)
-                    if purl:
-                        component["purl"] = purl
+                component = merged_component(source)
                 purl = component.get("purl")
                 if purl and any(text in purl for text in self.exclude_purls):
                     continue
@@ -100,6 +120,8 @@ class BundleSbom:
                     component["bom-ref"] = purl
                     if purl not in refs:
                         refs.append(purl)
+                    # A component that another layer brought already stays in the dependsOn of
+                    # this layer, the document holds it once
                     if purl in self.seen_purls:
                         continue
                     self.seen_purls.add(purl)
@@ -123,6 +145,12 @@ class BundleSbom:
         }
 
 
+def metadata_version(docs):
+    """Returns the version from the metadata of the documents, the frontend SBOM carries none."""
+    return next((doc["metadata"]["component"]["version"] for doc in docs
+                 if doc.get("metadata", {}).get("component", {}).get("version")), None)
+
+
 def merge(app_sboms, core_sbom, exclude_purls=()):
     """Merges the app SBOMs and the core image SBOM.
 
@@ -139,22 +167,26 @@ def merge(app_sboms, core_sbom, exclude_purls=()):
         docs = app_sboms[app]
         layer = {"type": "application", "name": app,
                  "bom-ref": APP_PURL_PREFIX + app, "purl": APP_PURL_PREFIX + app}
-        # The frontend SBOM of an app carries no version, the backend SBOM does
-        version = next((doc["metadata"]["component"]["version"] for doc in docs
-                        if doc.get("metadata", {}).get("component", {}).get("version")), None)
+        version = metadata_version(docs)
         if version:
             layer["version"] = version
         bundle_sbom.add_layer(layer, docs)
-    bundle_sbom.add_layer({"type": "operating-system", "name": "core-image",
-                           "bom-ref": OS_BOM_REF, "purl": OS_BOM_REF}, [core_sbom])
-    return bundle_sbom.document(), sorted(name for name, docs in app_sboms.items() if not docs)
+    os_layer = {"type": "operating-system", "name": "core-image",
+                "bom-ref": OS_BOM_REF, "purl": OS_BOM_REF}
+    os_version = metadata_version([core_sbom])
+    if os_version:
+        os_layer["version"] = os_version
+    bundle_sbom.add_layer(os_layer, [core_sbom])
+    missing_apps = sorted(name for name, docs in app_sboms.items() if not docs)
+    return bundle_sbom.document(), missing_apps
 
 
-def add_metadata(sbom, bundle_name, version, compatible, missing_apps):
+def add_metadata(sbom, bundle_name, bundle_update, missing_apps):
     """Fills the CycloneDX metadata and keeps the EMOS specific values as properties.
 
     The root component carries the BUNDLE_NAME of the bundle Makefile, e.g. "embase EM Bundle",
-    and the bundle version.
+    and the bundle version. bundle_update is the update section of the RAUC manifest, it holds
+    the version and the compatible string.
     """
     sbom["serialNumber"] = f"urn:uuid:{uuid.uuid4()}"
     metadata = sbom["metadata"]
@@ -163,9 +195,11 @@ def add_metadata(sbom, bundle_name, version, compatible, missing_apps):
         "%Y-%m-%dT%H:%M:%SZ")
     metadata["tools"] = {"components": [{"type": "application", "name": TOOL_NAME,
                                          "version": importlib.metadata.version("tqem")}]}
+    version = bundle_update.get("version")
     if version:
         metadata["component"]["version"] = version
-    properties = {"emos.compatible": compatible, "emos.apps_without_sbom": ",".join(missing_apps)}
+    properties = {"emos.compatible": bundle_update.get("compatible"),
+                  "emos.apps_without_sbom": ",".join(missing_apps)}
     sbom["properties"] = [{"name": name, "value": value}
                           for name, value in properties.items() if value]
 
@@ -241,9 +275,8 @@ def write_bundle_sbom(args, raucb, core_sbom):
     manifest, apps = bundle.extract_bundle(os.path.join(args.bundle_dir, raucb), work_dir)
     sbom, missing_apps = merge(read_app_sboms(args.app_sbom_dir, apps), core_sbom,
                                args.exclude_purl)
-    add_metadata(sbom, args.bundle_name,
-                 manifest.get("update", "version", fallback=None),
-                 manifest.get("update", "compatible", fallback=None), missing_apps)
+    bundle_update = manifest["update"] if manifest.has_section("update") else {}
+    add_metadata(sbom, args.bundle_name, bundle_update, missing_apps)
     validate(sbom)
     output_file = os.path.join(args.output_dir, bundle_file + "-sbom.json")
     with open(output_file, "w", encoding="utf-8") as output:
