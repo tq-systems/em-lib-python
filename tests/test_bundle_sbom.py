@@ -37,6 +37,11 @@ def dependencies(merged):
     return {dep["ref"]: dep["dependsOn"] for dep in merged["dependencies"]}
 
 
+def properties(component):
+    """Returns the properties of a component as dict name -> value."""
+    return {prop["name"]: prop["value"] for prop in component["properties"]}
+
+
 def test_merge_builds_bundle_app_and_os_layers():
     apps = {
         "flow-control": [app_sbom("pkg:golang/x/net@0.29", version="3.1.0"),
@@ -69,6 +74,45 @@ def test_the_os_layer_takes_its_version_from_the_core_image():
     assert by_name["core-image"]["version"] == "9.2.0"
 
 
+def test_only_the_layers_carry_the_bsi_properties():
+    merged, _ = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
+    by_name = {component["name"]: component for component in merged["components"]}
+    layer_flags = {"bsi:component:executable": "non-executable",
+                   "bsi:component:archive": "archive",
+                   "bsi:component:structured": "structured"}
+
+    assert properties(by_name["backup"]) == layer_flags
+    assert properties(by_name["core-image"]) == layer_flags
+    assert properties(merged["metadata"]["component"]) == layer_flags
+    assert properties(by_name["busybox"]) == {"SRCREV": "deadbeef"}
+
+
+def test_compositions_state_how_complete_the_dependencies_are():
+    apps = {"presets": [], "backup": [app_sbom("pkg:npm/vue@3.4")]}
+    merged, _ = sbom.merge(apps, CORE_SBOM)
+
+    assert merged["compositions"] == [
+        {"aggregate": "incomplete", "dependencies": ["em-bundle-root"]},
+        {"aggregate": "incomplete",
+         "dependencies": ["pkg:emos-app/backup", "pkg:emos-os/core-image"]},
+        {"aggregate": "unknown",
+         "dependencies": ["pkg:generic/busybox@1.36.1", "pkg:npm/vue@3.4"]}]
+
+
+def test_a_component_without_dependencies_of_its_own_stays_in_the_graph():
+    merged, _ = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
+
+    assert dependencies(merged)["pkg:npm/vue@3.4"] == []
+    assert dependencies(merged)["pkg:generic/busybox@1.36.1"] == []
+
+
+def test_the_bundle_is_complete_when_every_app_brings_an_sbom():
+    merged, _ = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
+
+    assert merged["compositions"][0] == {"aggregate": "complete",
+                                         "dependencies": ["em-bundle-root"]}
+
+
 def test_supplier_url_of_an_older_core_image_becomes_a_list():
     core = {"components": [{"type": "library", "name": "zlib", "version": "1.3",
                             "purl": "pkg:generic/zlib@1.3",
@@ -83,7 +127,7 @@ def test_supplier_url_of_an_older_core_image_becomes_a_list():
 def test_app_without_sbom_is_reported_by_name():
     merged, missing = sbom.merge({"presets": [], "backup": [app_sbom("pkg:npm/vue@3.4")]},
                                  CORE_SBOM)
-    sbom.add_metadata(merged, "embase", BUNDLE_UPDATE, missing)
+    sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
 
     assert missing == ["presets"]
     assert "pkg:emos-app/presets" not in dependencies(merged)["em-bundle-root"]
@@ -93,8 +137,23 @@ def test_app_without_sbom_is_reported_by_name():
     assert merged["serialNumber"].startswith("urn:uuid:")
     assert merged["properties"] == [
         {"name": "emos.compatible", "value": "em-aarch64/tq-embase"},
-        {"name": "emos.apps_without_sbom", "value": "presets"}]
+        {"name": "emos.apps_without_sbom", "value": "presets"},
+        {"name": "emos.sbom_guideline", "value": sbom.GUIDELINE}]
+    assert properties(merged["metadata"]["component"])["bsi:component:filename"] == \
+        "embase-11.0.0.raucb"
     sbom.validate(merged)
+
+
+def test_report_names_the_mandatory_fields_without_a_source(capsys):
+    merged, missing = sbom.merge({"backup": [app_sbom("pkg:npm/vue@3.4")]}, CORE_SBOM)
+    sbom.add_metadata(merged, "embase", "embase-11.0.0.raucb", BUNDLE_UPDATE, missing)
+    sbom.report(merged, missing, "demo-sbom.json")
+
+    errors = capsys.readouterr().err
+    assert "components without hashes (4)" in errors
+    assert "components without supplier" in errors
+    assert "components without executable, archive and structured (2): vue@3.4, busybox" in errors
+    assert "components without a filename (4)" in errors
 
 
 def test_invalid_document_aborts():
@@ -172,6 +231,7 @@ def test_bundle_sbom_holds_the_apps_of_the_bundle(tmp_path, monkeypatch):
     assert written["metadata"]["component"]["version"] == "10.0.0"
     assert written["properties"] == [
         {"name": "emos.compatible", "value": "em-aarch64/tq-embase"},
-        {"name": "emos.apps_without_sbom", "value": "presets"}]
+        {"name": "emos.apps_without_sbom", "value": "presets"},
+        {"name": "emos.sbom_guideline", "value": sbom.GUIDELINE}]
     assert dependencies(written)["em-bundle-root"] == [
         "pkg:emos-app/backup", "pkg:emos-os/core-image"]
