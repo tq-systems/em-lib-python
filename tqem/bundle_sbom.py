@@ -45,8 +45,7 @@ GUIDELINE = "BSI TR-03183-2 v2.1.0"
 LAYER_BSI_FLAGS = (("bsi:component:executable", "non-executable"),
                    ("bsi:component:archive", "archive"),
                    ("bsi:component:structured", "structured"))
-# Fields the guideline asks for per component, reported after the merge
-MANDATORY_COMPONENT_FIELDS = ("supplier", "version", "licenses", "hashes")
+FILENAME_PROPERTY = "bsi:component:filename"
 
 
 class SbomError(Exception):
@@ -247,7 +246,7 @@ def add_metadata(sbom, bundle_name, bundle_file, bundle_update, missing_apps):
     metadata = sbom["metadata"]
     metadata["component"]["name"] = f"{bundle_name} {ROOT_COMPONENT_NAME}"
     metadata["component"]["properties"].append(
-        {"name": "bsi:component:filename", "value": bundle_file})
+        {"name": FILENAME_PROPERTY, "value": bundle_file})
     metadata["timestamp"] = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
     metadata["tools"] = {"components": [{"type": "application", "name": TOOL_NAME,
@@ -269,6 +268,34 @@ def validate(sbom):
         raise SbomError(f"merged SBOM is not valid CycloneDX {SPEC_VERSION}: {errors!r}")
 
 
+def missing_mandatory(component):
+    """Returns the fields of the guideline the component lacks.
+
+    Appendix 8.2 does not put them where the plain CycloneDX names suggest: the creator sits in
+    manufacturer and not in supplier, a licence counts only as a concluded one, and the hash
+    belongs to the distribution reference, not to the component itself.
+    """
+    entity = component.get("manufacturer") or {}
+    properties = {prop["name"] for prop in component.get("properties", [])}
+    missing = []
+    if not entity.get("url") and not any(c.get("email") for c in entity.get("contact", [])):
+        missing.append("a creator")
+    if not component.get("version"):
+        missing.append("a version")
+    if not any(lic.get("acknowledgement") == "concluded"
+               for lic in component.get("licenses", [])):
+        missing.append("a concluded licence")
+    if not any(ref.get("type") == "distribution"
+               and any(hash_.get("alg") == "SHA-512" for hash_ in ref.get("hashes", []))
+               for ref in component.get("externalReferences", [])):
+        missing.append("a SHA-512 of the delivered file")
+    if FILENAME_PROPERTY not in properties:
+        missing.append("a filename")
+    if not {name for name, _ in LAYER_BSI_FLAGS} <= properties:
+        missing.append("the BSI properties")
+    return missing
+
+
 def warn(label, components):
     """Prints a warning with the names of the components it found, the first ten of them."""
     names = [component.get("name", "?") for component in components]
@@ -282,20 +309,15 @@ def report(sbom, missing_apps, output_file):
     print(f"{output_file}: {len(components)} components, {GUIDELINE}")
     if missing_apps:
         print(f"warning: apps without SBOM: {', '.join(missing_apps)}", file=sys.stderr)
-    layer_properties = {name for name, _ in LAYER_BSI_FLAGS}
-    filename = "bsi:component:filename"
     findings = [("components with version UNKNOWN",
                  [c for c in components if c.get("version") == "UNKNOWN"]),
-                ("components without executable, archive and structured",
-                 [c for c in components if not layer_properties.issubset(
-                     {prop["name"] for prop in c.get("properties", [])})]),
-                ("components without a filename",
-                 [c for c in components
-                  if filename not in {prop["name"] for prop in c.get("properties", [])}])]
-    # purl is no field of the guideline, it is what identifies a component for us
-    for field in ("purl",) + MANDATORY_COMPONENT_FIELDS:
-        findings.append((f"components without {field}",
-                         [c for c in components if not c.get(field)]))
+                # purl is no field of the guideline, it is what identifies a component for us
+                ("components without a purl", [c for c in components if not c.get("purl")])]
+    lacking = {}
+    for component in components:
+        for label in missing_mandatory(component):
+            lacking.setdefault(label, []).append(component)
+    findings += [(f"components without {label}", matches) for label, matches in lacking.items()]
     for label, matches in findings:
         if matches:
             warn(label, matches)

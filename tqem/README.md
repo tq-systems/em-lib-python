@@ -20,13 +20,18 @@ taxonomy, states how complete the dependencies are and names the creator of the 
 The guideline BSI TR-03183-2 v2.1.0 asks for fields that no generator writes today. The merge does
 not invent them. It reports them instead, so the build log names what is missing:
 
+The report follows the mapping of appendix 8.2, not the plain CycloneDX field names. The creator
+of a component sits in `manufacturer` and not in `supplier`, a licence counts only with
+`acknowledgement: "concluded"`, and the hash belongs to the distribution reference.
+
 | Field | Where it comes from |
 |-------|---------------------|
-| Supplier, version, licenses | the input SBOM, the core image carries all three |
+| Creator of the SBOM, timestamp, serial number | `--contact-email` and the merge itself, a run without a creator aborts |
+| Creator of a component | the three layers take it from `--manufacturer`, no source below them |
+| Version | the input SBOM, the core image carries it |
+| Distribution licence | no source, the input SBOMs give no concluded licence, reported per run |
 | SHA-512 of the delivered file | no source, reported per run |
 | Filename | the name of the bundle file, no source below it, reported per run |
-| Creator, timestamp, serial number | `--contact-email` and the merge itself, a run without a creator aborts |
-| Manufacturer of the product | `--manufacturer` and `--manufacturer-url` |
 | executable, archive, structured | the three layers, no source below them, reported per run |
 
 The bundle, the apps and the core image are archives this merge knows: each one holds several

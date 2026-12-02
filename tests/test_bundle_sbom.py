@@ -184,10 +184,11 @@ def test_report_names_the_mandatory_fields_without_a_source(capsys):
     sbom.report(merged, missing, "demo-sbom.json")
 
     errors = capsys.readouterr().err
-    assert "components without hashes (4)" in errors
-    assert "components without supplier" in errors
-    assert "components without executable, archive and structured (2): vue@3.4, busybox" in errors
+    assert "components without a creator (4)" in errors
+    assert "components without a concluded licence (4)" in errors
+    assert "components without a SHA-512 of the delivered file (4)" in errors
     assert "components without a filename (4)" in errors
+    assert "components without the BSI properties (2): vue@3.4, busybox" in errors
 
 
 def test_invalid_document_aborts():
