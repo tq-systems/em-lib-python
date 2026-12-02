@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pylint==4.1.4", "pytest==9.2.0"]
+test = ["pylint==4.1.4", "pytest==9.2.0", "ts-sbom-checker==0.2.0"]
 
 [project.scripts]
 tqem-fetch-app-sboms = "tqem.app_sboms:main"
