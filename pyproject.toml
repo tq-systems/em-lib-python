@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tqem"
-version = "1.0.0"
+version = "1.1.0"
 description = "Python library of the TQ Energy Manager build tools"
 readme = "README.md"
 license = "LicenseRef-TQSPSLA-1.0.3"
