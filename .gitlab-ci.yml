@@ -35,6 +35,17 @@ Python Unit Tests:
   extends: .python
   script: make test
 
+# The guideline asks for fields no generator writes today, so the report never fails the pipeline.
+# It shows how far the merged document is from BSI TR-03183-2 and which test lost ground.
+TR Conformance Report:
+  extends: .python
+  script: make tr-report
+  artifacts:
+    when: always
+    paths:
+      - example-sbom.json
+      - tr-report.json
+
 Gitleaks:
   extends: .gitleaks
 

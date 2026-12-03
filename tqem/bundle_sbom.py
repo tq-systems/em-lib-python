@@ -39,9 +39,13 @@ TOOL_NAME = "tqem-bundle-sbom"
 ROOT_BOM_REF = "em-bundle-root"
 APP_PURL_PREFIX = "pkg:emos-app/"
 OS_BOM_REF = "pkg:emos-os/core-image"
-MERGED_COMPONENT_FIELDS = (
-    "type", "group", "cpe", "name", "version", "purl", "licenses", "properties")
 CPE_PART_TYPES = {"a": "generic", "o": "os", "h": "hardware"}
+GUIDELINE = "BSI TR-03183-2 v2.1.0"
+# Values for a layer component, everything below a layer carries none of them, see README.md
+LAYER_BSI_FLAGS = (("bsi:component:executable", "non-executable"),
+                   ("bsi:component:archive", "archive"),
+                   ("bsi:component:structured", "structured"))
+FILENAME_PROPERTY = "bsi:component:filename"
 
 
 class SbomError(Exception):
@@ -71,6 +75,37 @@ def missing_purl(component):
                           version=component.get("version")))
 
 
+def add_bsi_properties(layer):
+    """Sets the properties of the BSI property taxonomy on a layer component."""
+    layer["properties"] = [{"name": name, "value": value} for name, value in LAYER_BSI_FLAGS]
+
+
+def normalize_supplier(component):
+    """Makes the supplier URL a list.
+
+    LEGACY (remove with v2.0.0): core images of EMOS releases up to v9.1.2 write it as a string,
+    which the CycloneDX schema rejects.
+    """
+    supplier = component.get("supplier")
+    if supplier and isinstance(supplier.get("url"), str):
+        component["supplier"] = dict(supplier, url=[supplier["url"]])
+
+
+def merged_component(source):
+    """Returns a component of an input SBOM as it enters the merged document.
+
+    Every field of the source belongs in the merged document, only the bom-ref is rebuilt from the
+    package URL.
+    """
+    component = {key: value for key, value in source.items() if key != "bom-ref"}
+    normalize_supplier(component)
+    if "purl" not in component:
+        purl = missing_purl(component)
+        if purl:
+            component["purl"] = purl
+    return component
+
+
 class BundleSbom:
     """Builds the merged SBOM. The purl of a component doubles as its bom-ref."""
 
@@ -83,16 +118,13 @@ class BundleSbom:
 
     def add_layer(self, layer, sbom_docs):
         """Adds a layer component (app or operating system) and the components of its SBOMs."""
+        add_bsi_properties(layer)
         self.components.append(layer)
         self.root_refs.append(layer["bom-ref"])
         refs = []
         for doc in sbom_docs:
             for source in doc.get("components", []):
-                component = {key: source[key] for key in MERGED_COMPONENT_FIELDS if key in source}
-                if "purl" not in component:
-                    purl = missing_purl(component)
-                    if purl:
-                        component["purl"] = purl
+                component = merged_component(source)
                 purl = component.get("purl")
                 if purl and any(text in purl for text in self.exclude_purls):
                     continue
@@ -100,6 +132,8 @@ class BundleSbom:
                     component["bom-ref"] = purl
                     if purl not in refs:
                         refs.append(purl)
+                    # A component that another layer brought already stays in the dependsOn of
+                    # this layer, the document holds it once
                     if purl in self.seen_purls:
                         continue
                     self.seen_purls.add(purl)
@@ -107,20 +141,40 @@ class BundleSbom:
         if refs:
             self.dependencies.append({"ref": layer["bom-ref"], "dependsOn": refs})
 
-    def document(self):
+    def compositions(self, missing_apps):
+        """States how complete the dependencies are, as the guideline asks for.
+
+        The bundle knows every app it installs. An app SBOM lists what its generator found, so the
+        layers stay incomplete. Nothing is known about the dependencies of a single component.
+        """
+        parts = [("incomplete" if missing_apps else "complete", [ROOT_BOM_REF]),
+                 ("incomplete", self.root_refs),
+                 ("unknown", sorted(self.seen_purls))]
+        return [{"aggregate": aggregate, "dependencies": refs} for aggregate, refs in parts if refs]
+
+    def document(self, missing_apps):
         """Returns the merged CycloneDX document."""
+        root = {"type": "firmware", "name": ROOT_COMPONENT_NAME, "bom-ref": ROOT_BOM_REF}
+        add_bsi_properties(root)
         return {
             "bomFormat": "CycloneDX",
             "specVersion": SPEC_VERSION,
             "version": 1,
-            "metadata": {
-                "component": {
-                    "type": "firmware", "name": ROOT_COMPONENT_NAME, "bom-ref": ROOT_BOM_REF}
-            },
+            "metadata": {"component": root},
             "components": self.components,
+            # A component without dependencies of its own belongs in the graph as an empty entry,
+            # otherwise it reads as unknown instead of none
             "dependencies": [{"ref": ROOT_BOM_REF, "dependsOn": self.root_refs}]
-            + self.dependencies,
+            + self.dependencies
+            + [{"ref": purl, "dependsOn": []} for purl in sorted(self.seen_purls)],
+            "compositions": self.compositions(missing_apps),
         }
+
+
+def metadata_version(docs):
+    """Returns the version from the metadata of the documents, the frontend SBOM carries none."""
+    return next((doc["metadata"]["component"]["version"] for doc in docs
+                 if doc.get("metadata", {}).get("component", {}).get("version")), None)
 
 
 def merge(app_sboms, core_sbom, exclude_purls=()):
@@ -139,33 +193,70 @@ def merge(app_sboms, core_sbom, exclude_purls=()):
         docs = app_sboms[app]
         layer = {"type": "application", "name": app,
                  "bom-ref": APP_PURL_PREFIX + app, "purl": APP_PURL_PREFIX + app}
-        # The frontend SBOM of an app carries no version, the backend SBOM does
-        version = next((doc["metadata"]["component"]["version"] for doc in docs
-                        if doc.get("metadata", {}).get("component", {}).get("version")), None)
+        version = metadata_version(docs)
         if version:
             layer["version"] = version
         bundle_sbom.add_layer(layer, docs)
-    bundle_sbom.add_layer({"type": "operating-system", "name": "core-image",
-                           "bom-ref": OS_BOM_REF, "purl": OS_BOM_REF}, [core_sbom])
-    return bundle_sbom.document(), sorted(name for name, docs in app_sboms.items() if not docs)
+    os_layer = {"type": "operating-system", "name": "core-image",
+                "bom-ref": OS_BOM_REF, "purl": OS_BOM_REF}
+    os_version = metadata_version([core_sbom])
+    if os_version:
+        os_layer["version"] = os_version
+    bundle_sbom.add_layer(os_layer, [core_sbom])
+    missing_apps = sorted(name for name, docs in app_sboms.items() if not docs)
+    return bundle_sbom.document(missing_apps), missing_apps
 
 
-def add_metadata(sbom, bundle_name, version, compatible, missing_apps):
+def add_creator(sbom, contact_email=None, manufacturer=None, manufacturer_url=None):
+    """Names who created the document, a mandatory field of the guideline.
+
+    The guideline wants the e-mail address of the creator, or its URL if there is no address, and
+    maps both onto metadata.manufacturer. Whoever reads the SBOM and finds a vulnerability takes
+    the one address the document carries, so a run without either aborts.
+
+    The same entity makes the bundle, the apps and the core image, so the layers carry it as
+    their creator. What is below them comes from elsewhere and keeps its own.
+    """
+    if not contact_email and not manufacturer_url:
+        raise SbomError("no SBOM creator: pass --contact-email or --manufacturer-url, "
+                        f"a mandatory field of {GUIDELINE}")
+    entity = {}
+    if manufacturer:
+        entity["name"] = manufacturer
+    if manufacturer_url:
+        entity["url"] = [manufacturer_url]
+    if contact_email:
+        entity["contact"] = [{"email": contact_email}]
+    sbom["metadata"]["manufacturer"] = entity
+    layer_refs = next(dep["dependsOn"] for dep in sbom["dependencies"]
+                      if dep["ref"] == ROOT_BOM_REF)
+    for component in [sbom["metadata"]["component"]] + sbom["components"]:
+        if component["bom-ref"] in layer_refs or component["bom-ref"] == ROOT_BOM_REF:
+            component["manufacturer"] = entity
+
+
+def add_metadata(sbom, bundle_name, bundle_file, bundle_update, missing_apps):
     """Fills the CycloneDX metadata and keeps the EMOS specific values as properties.
 
     The root component carries the BUNDLE_NAME of the bundle Makefile, e.g. "embase EM Bundle",
-    and the bundle version.
+    the name of the bundle file and the bundle version. bundle_update is the update section of
+    the RAUC manifest, it holds the version and the compatible string.
     """
     sbom["serialNumber"] = f"urn:uuid:{uuid.uuid4()}"
     metadata = sbom["metadata"]
     metadata["component"]["name"] = f"{bundle_name} {ROOT_COMPONENT_NAME}"
+    metadata["component"]["properties"].append(
+        {"name": FILENAME_PROPERTY, "value": bundle_file})
     metadata["timestamp"] = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
     metadata["tools"] = {"components": [{"type": "application", "name": TOOL_NAME,
                                          "version": importlib.metadata.version("tqem")}]}
+    version = bundle_update.get("version")
     if version:
         metadata["component"]["version"] = version
-    properties = {"emos.compatible": compatible, "emos.apps_without_sbom": ",".join(missing_apps)}
+    properties = {"emos.compatible": bundle_update.get("compatible"),
+                  "emos.apps_without_sbom": ",".join(missing_apps),
+                  "emos.sbom_guideline": GUIDELINE}
     sbom["properties"] = [{"name": name, "value": value}
                           for name, value in properties.items() if value]
 
@@ -177,19 +268,59 @@ def validate(sbom):
         raise SbomError(f"merged SBOM is not valid CycloneDX {SPEC_VERSION}: {errors!r}")
 
 
+def missing_mandatory(component):
+    """Returns the fields of the guideline the component lacks.
+
+    Appendix 8.2 does not put them where the plain CycloneDX names suggest: the creator sits in
+    manufacturer and not in supplier, a licence counts only as a concluded one, and the hash
+    belongs to the distribution reference, not to the component itself.
+    """
+    entity = component.get("manufacturer") or {}
+    properties = {prop["name"] for prop in component.get("properties", [])}
+    missing = []
+    if not entity.get("url") and not any(c.get("email") for c in entity.get("contact", [])):
+        missing.append("a creator")
+    if not component.get("version"):
+        missing.append("a version")
+    if not any(lic.get("acknowledgement") == "concluded"
+               for lic in component.get("licenses", [])):
+        missing.append("a concluded licence")
+    if not any(ref.get("type") == "distribution"
+               and any(hash_.get("alg") == "SHA-512" for hash_ in ref.get("hashes", []))
+               for ref in component.get("externalReferences", [])):
+        missing.append("a SHA-512 of the delivered file")
+    if FILENAME_PROPERTY not in properties:
+        missing.append("a filename")
+    if not {name for name, _ in LAYER_BSI_FLAGS} <= properties:
+        missing.append("the BSI properties")
+    return missing
+
+
+def warn(label, components):
+    """Prints a warning with the names of the components it found, the first ten of them."""
+    names = [component.get("name", "?") for component in components]
+    shown = ", ".join(names[:10]) + (", ..." if len(names) > 10 else "")
+    print(f"warning: {label} ({len(names)}): {shown}", file=sys.stderr)
+
+
 def report(sbom, missing_apps, output_file):
-    """Prints a summary and the findings that need a look."""
+    """Prints a summary, the findings that need a look and the fields the guideline misses."""
     components = sbom["components"]
-    print(f"{output_file}: {len(components)} components")
+    print(f"{output_file}: {len(components)} components, {GUIDELINE}")
     if missing_apps:
         print(f"warning: apps without SBOM: {', '.join(missing_apps)}", file=sys.stderr)
-    for label, matches in (
-            ("components without purl", [c for c in components if "purl" not in c]),
-            ("components with version UNKNOWN",
-             [c for c in components if c.get("version") == "UNKNOWN"])):
+    findings = [("components with version UNKNOWN",
+                 [c for c in components if c.get("version") == "UNKNOWN"]),
+                # purl is no field of the guideline, it is what identifies a component for us
+                ("components without a purl", [c for c in components if not c.get("purl")])]
+    lacking = {}
+    for component in components:
+        for label in missing_mandatory(component):
+            lacking.setdefault(label, []).append(component)
+    findings += [(f"components without {label}", matches) for label, matches in lacking.items()]
+    for label, matches in findings:
         if matches:
-            names = ", ".join(c.get("name", "?") for c in matches)
-            print(f"warning: {label}: {names}", file=sys.stderr)
+            warn(label, matches)
 
 
 def main(argv=None):
@@ -205,6 +336,10 @@ def main(argv=None):
     parser.add_argument("--work-dir", required=True, help="scratch directory, emptied per bundle")
     parser.add_argument("--exclude-purl", action="append", default=[], metavar="TEXT",
                         help="drop components whose purl contains TEXT (repeatable)")
+    parser.add_argument("--contact-email", help="e-mail address of the SBOM creator, "
+                                                f"a mandatory field of {GUIDELINE}")
+    parser.add_argument("--manufacturer", help="organisation that makes the product")
+    parser.add_argument("--manufacturer-url", help="website of that organisation")
     args = parser.parse_args(argv)
 
     try:
@@ -241,9 +376,9 @@ def write_bundle_sbom(args, raucb, core_sbom):
     manifest, apps = bundle.extract_bundle(os.path.join(args.bundle_dir, raucb), work_dir)
     sbom, missing_apps = merge(read_app_sboms(args.app_sbom_dir, apps), core_sbom,
                                args.exclude_purl)
-    add_metadata(sbom, args.bundle_name,
-                 manifest.get("update", "version", fallback=None),
-                 manifest.get("update", "compatible", fallback=None), missing_apps)
+    bundle_update = manifest["update"] if manifest.has_section("update") else {}
+    add_metadata(sbom, args.bundle_name, raucb, bundle_update, missing_apps)
+    add_creator(sbom, args.contact_email, args.manufacturer, args.manufacturer_url)
     validate(sbom)
     output_file = os.path.join(args.output_dir, bundle_file + "-sbom.json")
     with open(output_file, "w", encoding="utf-8") as output:

@@ -13,4 +13,10 @@ lint: venv
 test: venv
 	.venv/bin/pytest -q tests
 
-.PHONY: venv lint test
+# Measures an example bundle SBOM against BSI TR-03183-2, a report only, it fails on nothing
+tr-report: venv
+	.venv/bin/python tests/write_example_sbom.py example-sbom.json
+	.venv/bin/ts-sbom-checker --details --fail-on never example-sbom.json
+	.venv/bin/ts-sbom-checker --format json --fail-on never -o tr-report.json example-sbom.json
+
+.PHONY: venv lint test tr-report
